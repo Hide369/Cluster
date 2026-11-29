@@ -1,0 +1,19 @@
+# キー・合言葉を含む設定（各フォルダの .env.example をコピーして作る）
+.env
+keepalived.env
+
+# 証明書と秘密鍵（docs/gb10/lb/tls/make-certs.sh が作る）
+*.key
+*.crt
+*.srl
+*.pem
+
+# Python
+__pycache__/
+*.pyc
+
+# エディタ・OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

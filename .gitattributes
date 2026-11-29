@@ -1,0 +1,10 @@
+# 改行はリポジトリの中では LF にそろえる
+* text=auto eol=lf
+
+# GB10（Linux）へ写して使うファイルは、Windows で取り出しても LF のままにする
+# （CRLF になると bash や nginx が読めない）
+*.sh text eol=lf
+*.template text eol=lf
+*.inc text eol=lf
+*.yaml text eol=lf
+*.env.example text eol=lf
