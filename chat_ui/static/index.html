@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>vLLM チャット確認</title>
+    <!-- アイコンは持たない。指定しないとブラウザが /favicon.ico を探して404になる -->
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="title">
+        <h1>vLLM チャット確認</h1>
+        <span id="status" class="status status-pending" role="status">接続を確認中…</span>
+      </div>
+      <div class="model-picker">
+        <label for="model">モデル</label>
+        <select id="model" disabled></select>
+        <button id="refresh" type="button" class="ghost" title="接続とモデル一覧を確かめ直す">再確認</button>
+      </div>
+    </header>
+
+    <details class="settings">
+      <summary>生成の設定</summary>
+      <div class="settings-grid">
+        <label class="wide">
+          システムプロンプト（空なら送らない）
+          <textarea id="system-prompt" rows="2" placeholder="例: あなたは日本語で簡潔に答えるアシスタントです。"></textarea>
+        </label>
+        <label>
+          temperature（空ならモデルの既定）
+          <input id="temperature" type="number" min="0" max="2" step="0.1" placeholder="例: 0.7" />
+        </label>
+        <label>
+          max_tokens
+          <input id="max-tokens" type="number" min="1" step="1" value="2048" />
+        </label>
+        <label class="checkbox">
+          <input id="thinking" type="checkbox" checked />
+          思考する（Qwen3。外すと enable_thinking=false を送る）
+        </label>
+      </div>
+    </details>
+
+    <main id="log" class="log" aria-live="polite">
+      <p class="empty">メッセージを送ると、ここに会話が表示されます。</p>
+    </main>
+
+    <form id="composer" class="composer">
+      <textarea
+        id="input"
+        rows="3"
+        placeholder="メッセージ（Enterで送信、Shift+Enterで改行）"
+        required
+      ></textarea>
+      <div class="actions">
+        <button id="send" type="submit">送信</button>
+        <button id="stop" type="button" class="danger" hidden>停止</button>
+        <button id="clear" type="button" class="ghost">会話を消す</button>
+      </div>
+    </form>
+
+    <script src="/app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,71 @@
+# 共有のロードバランサー。2台のGB10の両方で、ノード（../node/compose.yaml）と並べて動かす。
+# 開発PCがつなぐ仮想IPは、keepalived（keepalived/）がどちらか1台に持たせ、そのGB10のLBが受ける。
+#
+#   開発PCの Claude Code ─ HTTPS 仮想IP:8443 → lb-front（nginx）→ cluster-lb ─┬→ このGB10の gateway:8001（Docker の内側）
+#                                                                          └→ もう1台の gateway:8000（LAN）
+#
+# - lb-front:   HTTPS と、接続元（開発PC）の制限。ホストに公開するのはこのポートだけ
+# - cluster-lb: 振り分け・セッション固定・フェイルオーバー・開発者ごとのキーの検査。ポートは公開しない
+#
+# 先にノード（../node）を起動しておく。cluster-lb は、ノードのネットワーク（vllm-node_default）に参加して
+# 同じGB10の gateway に届く。
+#
+# 使い方（このフォルダで .env・app/・tls/ を用意してから。手順書の9章）:
+#   docker compose config      # 設定の確認
+#   docker compose up -d
+name: vllm-lb
+
+services:
+  cluster-lb:
+    image: python:${LB_PYTHON_IMAGE_TAG:?.env に LB_PYTHON_IMAGE_TAG を書いてください}
+    restart: unless-stopped
+    # このリポジトリの cluster_lb/ と shared/ を ./app に写して使う（標準ライブラリだけで動く）
+    volumes:
+      - ./app:/app:ro
+    # 開発者ごとのキー・ノードのURL・ノードのキー。compose が読んでコンテナの環境変数にする
+    # （cluster_lb は LB_*・VLLM_NODE_* の環境変数を読む。ファイル自体はコンテナに渡さない）
+    env_file:
+      - ./.env
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+    # Docker の内側でだけ待ち受ける（ポートは公開しない）。届くのは lb-front だけ。
+    # lb-front が付ける Host（cluster-lb:8100）を受け付ける
+    command: ["python", "-u", "/app/cluster_lb/lb.py", "--host", "0.0.0.0", "--allowed-host", "cluster-lb:8100"]
+    # 最小の権限で動かす（root にしない・ファイルを書かない）
+    user: "65534:65534"
+    read_only: true
+    networks:
+      - default
+      - vllm-node
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/lb/status', timeout=5)"]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  lb-front:
+    image: nginx:${NGINX_IMAGE_TAG:-stable-alpine}
+    restart: unless-stopped
+    ports:
+      # 開発PCから（HTTPS）。仮想IP（keepalived）宛ても、このGB10が持っている間はここに届く
+      - "${LB_PORT:-8443}:8443"
+      # keepalived の死活確認用。ホストの中からだけ届くよう、127.0.0.1 にだけ公開する
+      - "127.0.0.1:${LB_HEALTH_PORT:-8444}:8444"
+    environment:
+      DEV_ALLOW_CIDR: ${DEV_ALLOW_CIDR:?.env に DEV_ALLOW_CIDR を書いてください}
+    volumes:
+      - ./nginx/lb-front.conf.template:/etc/nginx/templates/default.conf.template:ro
+      # tls/make-certs.sh で作った server.crt と server.key
+      - ./tls:/etc/nginx/tls:ro
+    # lb-front はノードのネットワークに入れない（cluster-lb にだけ届けばよい）
+    networks:
+      - default
+    depends_on:
+      - cluster-lb
+
+networks:
+  # ノード（../node/compose.yaml。プロジェクト名 vllm-node）が作るネットワーク
+  vllm-node:
+    external: true
+    name: vllm-node_default

@@ -1,0 +1,37 @@
+# GB10ノードの入口（gateway）。Colabの認証プロキシと同じ形で受ける（振り分けは vllm-locations.inc）。
+#
+#   :8000  LANから。ロードバランサーを動かすGB10（LB_ALLOW_CIDR と LB_ALLOW_CIDR_2）以外は拒否する
+#   :8001  同じGB10の cluster-lb（Docker の内側）から。ホストには公開しない
+#
+# :8001 を分けている理由: 同じGB10の中から、公開したポート（:8000）へつなぐと、Docker のアドレス変換で
+# 接続元のアドレスが変わり、接続元による制限が当てにならない。内側だけのポートなら、届くのは
+# このノードのネットワーク（vllm-node_default）にいるコンテナ（vLLM と cluster-lb）だけになる。キーの検査はどちらのポートでも行う。
+#
+# ${PROXY_API_KEY}・${LB_ALLOW_CIDR}・${LB_ALLOW_CIDR_2} は、起動時に .env の値で埋められる
+# （compose.yaml の gateway を参照）。
+
+map $http_authorization $vllm_key_ok {
+    default 0;
+    "Bearer ${PROXY_API_KEY}" 1;
+}
+
+# Docker のサービス名（vllm-chat など）を、リクエストのたびに引く。起動時に引く書き方だと、
+# 埋め込み（vllm-embed）を立てていないときに nginx 自体が起動しなくなる
+resolver 127.0.0.11 valid=10s ipv6=off;
+
+server {
+    listen 8000;
+
+    # ロードバランサーを動かすGB10だけを通す
+    allow ${LB_ALLOW_CIDR};
+    allow ${LB_ALLOW_CIDR_2};
+    deny all;
+
+    include /etc/nginx/snippets/vllm-locations.inc;
+}
+
+server {
+    listen 8001;
+
+    include /etc/nginx/snippets/vllm-locations.inc;
+}
