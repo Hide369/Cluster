@@ -1,0 +1,59 @@
+# 共有のロードバランサーの入口（lb-front）。開発PCの Claude Code は、ここへ HTTPS でつなぐ。
+#
+#   開発PC（Claude Code）─ HTTPS :8443 → lb-front（この nginx）→ cluster-lb:8100（Docker の内側）→ 各GB10の gateway
+#
+# ここでは、HTTPS（キーとソースコードを暗号化して運ぶ）と、接続元（開発PC）の制限だけを行う。
+# キー（開発者ごと）の検査は cluster-lb が行う。ここは Authorization をそのまま渡す。
+#
+# ${DEV_ALLOW_CIDR} は、起動時に .env の値で埋められる（compose.yaml の lb-front を参照）。
+
+resolver 127.0.0.11 valid=10s ipv6=off;
+
+server {
+    listen 8443 ssl;
+
+    # tls/make-certs.sh で作った証明書（compose.yaml で ./tls を読み取り専用で渡す）
+    ssl_certificate     /etc/nginx/tls/server.crt;
+    ssl_certificate_key /etc/nginx/tls/server.key;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+
+    # 開発PCだけを通す
+    allow ${DEV_ALLOW_CIDR};
+    deny all;
+
+    # 応答を溜めずに流す（Claude Code の逐次表示のため）
+    proxy_buffering off;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    # 長い文脈の最初の計算を待てるよう長くする（cluster_lb の読み取り上限に合わせる）
+    proxy_read_timeout 600s;
+    proxy_send_timeout 600s;
+    # cluster_lb が受け付ける本文の上限（8MB）に合わせる
+    client_max_body_size 8m;
+    # cluster-lb は、知らない Host のリクエストを断る（--allowed-host cluster-lb:8100 で受け付ける）
+    proxy_set_header Host cluster-lb:8100;
+
+    location / {
+        # パスはそのまま渡す（/chat/v1/messages、/lb/status など。何を通すかは cluster-lb が決める）
+        set $lb_upstream http://cluster-lb:8100;
+        proxy_pass $lb_upstream;
+    }
+}
+
+# keepalived の死活確認用（keepalived/check_lb.py が使う）。compose.yaml でホストの 127.0.0.1 にだけ公開する。
+# :8443 は開発PC（DEV_ALLOW_CIDR）以外を断るので、GB10 自身からの確認はこちらで受ける。
+# lb-front と cluster-lb の両方が動いていれば、cluster-lb の /lb/status がそのまま返る
+server {
+    listen 8444;
+
+    location = /lb/status {
+        proxy_set_header Host cluster-lb:8100;
+        proxy_read_timeout 5s;
+        set $lb_upstream http://cluster-lb:8100;
+        proxy_pass $lb_upstream;
+    }
+
+    location / {
+        return 404;
+    }
+}

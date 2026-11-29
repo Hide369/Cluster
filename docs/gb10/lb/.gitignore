@@ -1,0 +1,10 @@
+# キーを含むので、リポジトリに入れない
+.env
+# 証明書と秘密鍵（tls/make-certs.sh が作る）。ca.key が漏れると、偽の証明書を作られる
+tls/*.key
+tls/*.crt
+tls/*.srl
+# GB10へ写した cluster_lb と shared（手順書の9章）
+app/
+# keepalived の合言葉を含む
+keepalived/keepalived.env

@@ -1,0 +1,109 @@
+# GB10 1台分の vLLM ノード。2台とも同じ内容・同じ .env で動かす。
+#
+#   :8000 gateway（nginx。キーと接続元の検査・振り分け）─┬→ vllm-chat（チャット）
+#   :8001（Docker の内側だけ）                          └→ vllm-embed（埋め込み。任意）
+#
+# ロードバランサーは別の構成（../lb/compose.yaml）で、どちらか1台のGB10が兼任する。
+# そのLBは、このプロジェクトのネットワーク（vllm-node_default）に参加し、同じGB10の gateway には :8001 でつなぐ。
+#
+# vLLM のポートはホストに公開しない。vLLM の --api-key は /v1 などの配下しか守らず、/invocations
+# （推論を実行できる）や /metrics は認証なしで開いたままになるため、外からは gateway だけが届くようにする。
+#
+# 使い方（このフォルダで .env を用意してから）:
+#   docker compose config                  # 設定の確認（.env の書き漏れはここでエラーになる）
+#   docker compose up -d                   # チャットだけ
+#   docker compose --profile embed up -d   # 埋め込みも立てる（Claude Code では使わない）
+name: vllm-node
+
+x-vllm-common: &vllm-common
+  # NGCで最新のタグを確認し、.env で固定する（勝手に更新されないように）
+  image: nvcr.io/nvidia/vllm:${VLLM_IMAGE_TAG:?.env に VLLM_IMAGE_TAG を書いてください}
+  restart: unless-stopped
+  # vLLM はプロセス間で共有メモリを使う
+  ipc: host
+  volumes:
+    # モデルのダウンロード先。再作成しても消えないようにホストに置く
+    - ${HF_CACHE_DIR:?.env に HF_CACHE_DIR を書いてください}:/root/.cache/huggingface
+    # 自分で量子化したモデルなど、ローカルのモデル置き場（読み取り専用）
+    - ${MODELS_DIR:?.env に MODELS_DIR を書いてください}:/models:ro
+  deploy:
+    resources:
+      reservations:
+        devices:
+          - driver: nvidia
+            count: all
+            capabilities: [gpu]
+  healthcheck:
+    # /health は vLLM の起動完了後に200を返す。初回はモデルのダウンロードと読み込みで長くかかる
+    test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)"]
+    interval: 15s
+    timeout: 10s
+    retries: 3
+    start_period: 30m
+
+services:
+  vllm-chat:
+    <<: *vllm-common
+    environment:
+      HF_TOKEN: ${HF_TOKEN:-}
+      CHAT_MODEL: ${CHAT_MODEL:?.env に CHAT_MODEL を書いてください}
+      CHAT_SERVED_NAME: ${CHAT_SERVED_NAME:?.env に CHAT_SERVED_NAME を書いてください}
+      CHAT_GPU_MEMORY_UTILIZATION: ${CHAT_GPU_MEMORY_UTILIZATION:-0.70}
+      CHAT_MAX_MODEL_LEN: ${CHAT_MAX_MODEL_LEN:-131072}
+      CHAT_EXTRA_ARGS: ${CHAT_EXTRA_ARGS:-}
+    # $$ は Compose に展開させず、コンテナ内の bash に渡すための書き方。
+    # CHAT_EXTRA_ARGS は空白で区切って引数にする（1つの引数の中に空白を含められない）
+    command:
+      - bash
+      - -c
+      - >-
+        exec vllm serve "$$CHAT_MODEL"
+        --host 0.0.0.0 --port 8000
+        --served-model-name "$$CHAT_SERVED_NAME"
+        --gpu-memory-utilization "$$CHAT_GPU_MEMORY_UTILIZATION"
+        --max-model-len "$$CHAT_MAX_MODEL_LEN"
+        $$CHAT_EXTRA_ARGS
+
+  vllm-embed:
+    <<: *vllm-common
+    profiles: ["embed"]
+    # チャットの起動が終わってから起動する。同時に起動すると、互いのメモリ確保が重なって
+    # 空き容量の見積りを誤る
+    depends_on:
+      vllm-chat:
+        condition: service_healthy
+    environment:
+      HF_TOKEN: ${HF_TOKEN:-}
+      EMBED_GPU_MEMORY_UTILIZATION: ${EMBED_GPU_MEMORY_UTILIZATION:-0.05}
+    # bge-m3 は config.json が XLMRobertaModel と宣言しているため、vLLM公式の手順どおり
+    # 埋め込み用のモデルとして読み込ませる（colab/run_vllm_server.ipynb と同じ設定）
+    command:
+      - bash
+      - -c
+      - >-
+        exec vllm serve BAAI/bge-m3
+        --host 0.0.0.0 --port 8000
+        --served-model-name bge-m3
+        --gpu-memory-utilization "$$EMBED_GPU_MEMORY_UTILIZATION"
+        --runner pooling
+        --hf-overrides '{"architectures":["BgeM3EmbeddingModel"]}'
+        --pooler-config.task embed
+        --max-model-len 8192
+
+  gateway:
+    image: nginx:${NGINX_IMAGE_TAG:-stable-alpine}
+    restart: unless-stopped
+    ports:
+      - "${GATEWAY_PORT:-8000}:8000"
+    # nginx の公式イメージは、起動時に templates/*.template の ${環境変数} を埋めて conf.d に置く。
+    # 埋めるのは定義済みの環境変数だけなので、nginx 自身の $変数（$http_authorization など）はそのまま残る
+    environment:
+      PROXY_API_KEY: ${PROXY_API_KEY:?.env に PROXY_API_KEY を書いてください}
+      LB_ALLOW_CIDR: ${LB_ALLOW_CIDR:?.env に LB_ALLOW_CIDR を書いてください}
+      # 2台目のロードバランサーを動かすGB10。空なら、どこからも来ない 127.0.0.1/32 にする（LBを1台だけで動かすとき）
+      LB_ALLOW_CIDR_2: ${LB_ALLOW_CIDR_2:-127.0.0.1/32}
+    volumes:
+      - ./nginx/vllm-gateway.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ./nginx/vllm-locations.inc:/etc/nginx/snippets/vllm-locations.inc:ro
+    depends_on:
+      - vllm-chat
