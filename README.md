@@ -43,3 +43,7 @@ node --test chat_ui/tests/app.test.js
 - キーは各フォルダの `.env`（`.env.example` をコピーして作る）に書く。`.env` はリポジトリに入れない
 - Claude Code を Claude 以外のモデル（この構成の vLLM）で使うことは、Anthropic のサポート外である。詳しくは [`docs/gb10/README.md`](docs/gb10/README.md) の「制約と今後の課題」
 - GB10 の実機での動作は未検証（手元の Docker で、偽の vLLM を相手に確かめた範囲は、手順書の付録Aにまとめてある）
+
+## ライセンス
+
+[MIT License](LICENSE)。Copyright (c) 2026 Hide369
